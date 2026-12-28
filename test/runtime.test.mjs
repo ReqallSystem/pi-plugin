@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,6 +13,7 @@ for (const name of ['reqall', 'project-policy', 'capabilities', 'subscriptions']
   const text = readFileSync(join(source, 'extensions', `${name}.ts`), 'utf8');
   writeFileSync(join(compiled, `${name}.js`), ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText);
 }
+cpSync(join(source, 'extensions/lib'), join(compiled, 'lib'), { recursive: true });
 const { default: plugin } = await import(pathToFileURL(join(compiled, 'reqall.js')));
 process.on('exit', () => rmSync(compiled, { recursive: true, force: true }));
 
@@ -26,7 +27,7 @@ test('actual Pi handlers retain labelled selection across context and workflows'
     globalThis.fetch = async (url, options) => {
       assert.equal(url, 'http://fixture.invalid/mcp');
       const rpc = JSON.parse(options.body);
-      if (rpc.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } }));
+      if (rpc.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: ['upsert_project', 'search', 'list_records'].map(name => ({ name, inputSchema: { properties: { name: {}, query: {}, project_name: {}, project_id: {}, status: {}, limit: {} } } })) } }));
       calls.push(rpc.params);
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: rpc.params.name === 'upsert_project' ? 'Project #42' : '[]' }] } }));
     };
@@ -50,7 +51,8 @@ test('actual Pi handlers retain labelled selection across context and workflows'
       await commands.get(command).handler('', ctx);
       assert.match(messages.at(-1), /acme\/selected/);
     }
-    await events.get('agent_end')({ messages: [{ toolName: 'write' }] }, ctx);
+    await events.get('tool_result')({ toolName: 'write', input: { path: 'a.ts' }, content: [], isError: false }, ctx);
+    await events.get('agent_end')({ messages: [] }, ctx);
     assert.match(messages.at(-1), /acme\/selected/);
     await tools.get('reqall_project_context').execute('id', { query: 'other', project_name: '.user' }, undefined, undefined, ctx);
     assert.equal(calls.findLast(c => c.name === 'search').arguments.project_name, '.user');

@@ -2,14 +2,13 @@
 
 Persistent semantic memory for the [Pi](https://pi.dev) coding agent harness.
 
-This is patterned after `@reqall/claude-plugin`, but uses Pi-native extension APIs instead of Claude hooks/MCP configuration:
+Targets version 5 of the [Reqall plugin feature list](https://github.com/ReqallSystem/plugins/blob/main/doc/FEATURES.md).
+See [Conformance](#conformance) for what is automatic and what is only asked of the agent.
 
-- registers `reqall_*` tools that call the Reqall MCP HTTP endpoint directly
-- injects project context on `before_agent_start`
-- adds Reqall memory instructions to the system prompt
-- bundles Pi-compatible Agent Skills
-- adds slash commands for common Reqall workflows
-- shows Reqall status in Pi's footer
+The extension uses Pi's own extension API: it injects project memory before work,
+adds what memory says about a file when it is first read or edited, tracks what
+the session has not saved yet, asks once for a save at the end of a run, and
+bundles the Reqall workflows as skills and commands.
 
 ## Installation
 
@@ -33,71 +32,109 @@ When published:
 pi install npm:@reqall/pi-plugin
 ```
 
-Set your API key before launching Pi:
+## Sign in
+
+**With your browser (Pi 1.0 or later).** Start Pi without `REQALL_API_KEY`. The
+extension registers the hosted Reqall server with Pi's own MCP client; open
+`/mcp`, choose `reqall` and sign in. Pi stores and refreshes that sign-in. The
+tools are named `mcp__reqall__<tool>`. Pi does not lend this sign-in to
+extensions, so the extension itself looks nothing up: the agent is asked to run
+the lookups instead. A `reqall` entry of your own in `mcp.json` takes precedence.
+
+**With an API key**, for automatic lookups, unattended use, and Pi before 1.0:
 
 ```bash
 export REQALL_API_KEY="rq_..."
-# Optional:
-export REQALL_URL="https://www.reqall.net"
-export REQALL_PROJECT_NAME="org/repo"
 ```
+
+The extension then calls Reqall itself and its tools are named `reqall_<tool>`.
+It never reads another program's credentials.
 
 ## What It Adds
 
-### Tools
+### Tools with an API key
 
-Pi does not currently include built-in MCP client configuration, so the extension registers Pi tools that wrap Reqall's MCP tools:
-
-- `reqall_project_context` — Pi-specific one-call context hydration
-- `reqall_search`
-- `reqall_upsert_project`
-- `reqall_upsert_record`
-- `reqall_get_record`
-- `reqall_list_records`
-- `reqall_list_projects`
-- `reqall_upsert_link`
-- `reqall_list_links`
-- `reqall_impact`
-- `reqall_delete_record` (explicit user request only)
-- `reqall_delete_link` (explicit user request only)
-- `reqall_sleep_candidates`
-- `reqall_sleep_apply`
-- `reqall_merge_projects` — irreversible; explicit confirmation required
-- `reqall_capabilities` — discover supported fields/kinds, or a full schema with `tool_name`
-- `reqall_subscribe_project`, `reqall_unsubscribe_project`, `reqall_list_subscriptions`, `reqall_poll_subscriptions` — explicitly managed, session-labelled manual subscriptions
+- Whole workflows in one call, when the server offers them: `reqall_recall`,
+  `reqall_remember`, `reqall_implications`, `reqall_reconcile`, `reqall_unfinished`
+- Records and links: `reqall_search`, `reqall_get_record`, `reqall_list_records`,
+  `reqall_upsert_record`, `reqall_upsert_link`, `reqall_list_links`, `reqall_impact`,
+  `reqall_upsert_project`, `reqall_list_projects`
+- Maintenance: `reqall_check_project`, `reqall_dream_sample`,
+  `reqall_sleep_candidates`, `reqall_sleep_apply`
+- On explicit request only: `reqall_delete_record`, `reqall_delete_link`,
+  `reqall_merge_projects` (irreversible)
+- `reqall_project_context` — context for a task in one call
+- `reqall_capabilities` — supported fields and kinds, or a full schema with `tool_name`
+- `reqall_subscribe_project`, `reqall_unsubscribe_project`,
+  `reqall_list_subscriptions`, `reqall_poll_subscriptions` — manual subscriptions
 
 ### Automation
 
 | Pi event | Behavior |
 |---|---|
-| `session_start` | Restores applied selection from active-branch custom entries (new sessions reset) and shows Reqall footer status |
+| `session_start`, `session_tree` | Restores the project selection and the session's unsaved work from the active branch; new and forked sessions start clean |
 | `input` | Stages labelled user selections for the next context boundary; ignores extension messages and skill-operation arguments |
-| `before_agent_start` | Binds the project, fetches context by default, then injects subscribed project updates at ordinary context boundaries |
+| `before_agent_start` | Binds the project; adds relevant records with bodies, unfinished work and procedures on the first prompt and after compaction, only new records later; polls for updates |
+| `tool_result` | On the first read or edit of a file, adds the records about it to the result. Notes work and saves |
+| `session_compact` | Repeats the project, the session's intents and its unsaved work, and brings back the full context with the next prompt |
+| `agent_end` | When the run left unsaved work, asks the agent once to save it (see `REQALL_AUTO_PERSIST`) |
 | `session_shutdown` | Cleans temporary results and attempts scoped automatic-subscription cleanup; reload preserves the logical session's cursor |
-| `agent_end` | Reminds about persistence for non-trivial turns; can optionally queue a follow-up persistence turn |
+
+Unsaved work is tracked from tool results: file edits and commands that change
+something count, reading, searching and routine Git or `gh` steps do not. The
+list is kept in the Pi session itself (paths, command summaries and record IDs;
+no prompts or credentials). If Reqall cannot be reached, work goes on and the
+agent is told to say that memory was not used.
 
 ### Commands
 
 - `/reqall-context [query]` — fetch context and trigger a model turn with it
-- `/reqall-intend [scope]` — record agreed behavior/architecture before work
-- `/reqall-persist [summary]` — ask the agent to classify and persist completed work
-- `/reqall-review [filter]` — review open records
-- `/reqall-triage [description]` — triage a new issue/request
-- `/reqall-sleep [project-id-or-name]` — run SLEEP maintenance
+- `/reqall-status` — sign-in, bound project, intents and unsaved work
+- `/reqall-intend [scope]` — record agreed behavior or architecture before work
+- `/reqall-persist [summary]` — save completed work
+- `/reqall-review [filter]` — go through open records
+- `/reqall-triage [description]` — triage a new issue or request
+- `/reqall-check` — find missing links and specs that look finished
+- `/reqall-dream [topic]` — generate ideas from a sample of project memory
+- `/reqall-sleep [project-id-or-name]` — consolidate memory
 
 ### Skills
 
-Skills are bundled under Pi-compatible names:
+`reqall-context`, `reqall-intend`, `reqall-persist`, `reqall-document`,
+`reqall-triage`, `reqall-review`, `reqall-sleep`, `reqall-check` and
+`reqall-dream`, each also available as `/skill:<name>`. The agent does not start
+triage, review, sleep, check or dream by itself.
 
-- `/skill:reqall-context`
-- `/skill:reqall-intend`
-- `/skill:reqall-persist`
-- `/skill:reqall-document`
-- `/skill:reqall-triage`
-- `/skill:reqall-review`
-- `/skill:reqall-sleep`
+## Conformance
+
+*Yes* means the plugin does it without the user or agent having to remember;
+*Partly* means it only instructs the agent, or covers some cases.
+
+| Feature | Answer | Notes |
+|---------|--------|-------|
+| F1 Install and connect | Yes | `pi install`; `REQALL_URL` for self-hosting |
+| F2 Sign in | Yes | Pi's own MCP sign-in from 1.0 on; `REQALL_API_KEY` for unattended use |
+| F3 Status | Yes | `/reqall-status`. It cannot see whether Pi's own sign-in is valid |
+| F4 Context before work | Partly | Automatic with `REQALL_API_KEY`; without one the agent is asked to run `reqall-context` |
+| F5 Recall before a change | Partly | With `REQALL_API_KEY`, on the first read or edit of a file; an edit with no read before it is not held back. Files changed by a shell command are not covered |
+| F6 Intent before work | Partly | Throttled reminder on task-shaped prompts |
+| F7 Notes during work | Partly | `reqall-document` exists; nothing triggers it |
+| F8 Save at the end | Partly | A follow-up turn asks for it once; the agent can decline |
+| F9 Reconcile against intent | Partly | Links are checked for each intent written this session, and asked for once more when missing |
+| F10 Know what is unsaved | Partly | Writes and commands are tracked; a decision made only in chat is not |
+| F11 Tell work from noise | Partly | Reading, read-only pipelines and routine Git and `gh` steps are ignored, by command name; a finding that touched no file is not noticed |
+| F12 Survive context loss | Partly | Intents and unsaved work are restored after compaction; no save is asked for before it |
+| F13 Delegated agents | No | Pi has none of its own. A separate `pi` process loads this extension with its own label, and its work is not tracked by the parent |
+| F14 Updates from elsewhere | Partly | Polled each prompt with `REQALL_API_KEY`; without one `reqall-context` asks the agent to |
+| F15 Triage | Yes | `/reqall-triage` |
+| F16 Review | Yes | `/reqall-review` |
+| F17 Sleep | Yes | `/reqall-sleep`, including dream review |
+| F18 Check | Yes | `/reqall-check` |
+| F19 Dream | Yes | `/reqall-dream` |
 
 ## Originating sessions and server capabilities
+
+This section and the next describe the tools the extension provides with an API key.
 
 Each invocation uses `pi:` plus a SHA-256 digest of Pi's session UUID. It contains
 no raw session paths, names or credentials. The label remains stable across
@@ -115,8 +152,8 @@ trusted. Legacy/discovery-unavailable servers continue without attribution;
 failed discovery is retried on the next call. Cancellation propagates, individual
 HTTP requests have a 15-second deadline, and redirects are refused.
 
-Use `reqall_capabilities` before `work`/`info` kinds, inline `links`, `project_only`
-or merge. Unadvertised additive arguments fail locally rather than silently
+Use `reqall_capabilities` before `work`, `info`, `proc` or `dream` kinds, inline
+`links`, `project_only` or merge. Unadvertised additive arguments fail locally rather than silently
 losing links or changing record kinds. Legacy outcomes use `todo` and separate
 `reqall_upsert_link` calls. Pass `tool_name: "sleep_apply"` for operation schemas.
 Tools preserve structured results, including per-link partial failures. Visible
@@ -133,13 +170,11 @@ Outcomes implement intent, tests test it, and open gap todos block it. Read back
 saved records and all relevant link pages before the final project list; repair
 partial saves using existing IDs, never duplicate creates.
 
-**Limits:** these are advisory workflows, not enforced persistence guardrails.
-This release implements automatic subscriptions but not Reqall OAuth or enforced
-persistence. Notification filtering suppresses only `actor=self` with an exact,
-non-null matching session label; no account/record-ID heuristic is safe. Session
-labels are untrusted correlation metadata, never authorization or cursors.
-Server migration/deployment and event fan-out acceptance remain server concerns.
-See [PARITY.md](PARITY.md) for the comparison and remaining work.
+**Limits:** saving is asked for, not enforced: `agent_end` comes after the answer
+is visible, so the agent can still decline. Notification filtering suppresses only
+`actor=self` with an exact, non-null matching session label. Session labels are
+untrusted correlation metadata, never authorization or cursors.
+See [PARITY.md](PARITY.md) for the remaining gaps.
 
 ## Project subscriptions
 
@@ -192,7 +227,7 @@ The manual poll defaults to server claim-and-advance; request `ack:false` follow
 by `ack_cursor` only when `reqall_capabilities` advertises those fields. Do not
 manually poll merely to duplicate an already injected automatic notification.
 
-OAuth and enforcement follow in separate changes: see [ROADMAP.md](ROADMAP.md).
+See [ROADMAP.md](ROADMAP.md) for what is planned.
 
 ## Project binding (portable policy)
 
@@ -256,7 +291,7 @@ marker. Cwd equal to root has no relative identity. Preserve every relative
 segment, including `src`/`work`; a rootless plain directory uses machine memory.
 
 Pi captures labelled selections from the documented `input` event (`interactive`
-or `rpc` sources), excluding extension-generated messages and all seven bundled
+or `rpc` sources), excluding extension-generated messages and all nine bundled
 skill invocations. `before_agent_start` applies pending selections and resolves the
 binding once; it never parses expanded skill text or generated persistence prompts.
 Environment and network Git remain higher priority at that boundary. Default
@@ -270,29 +305,21 @@ Sessions predating these custom entries have no stored selection to restore.
 
 | Variable | Default | Description |
 |---|---:|---|
-| `REQALL_API_KEY` | required | Reqall API key (`rq_...`) |
+| `REQALL_API_KEY` | unset | Reqall API key (`rq_...`); enables automatic lookups |
 | `REQALL_URL` | `https://www.reqall.net` | Reqall server base URL |
 | `REQALL_API_URL` | unset | Fallback base URL if `REQALL_URL` is not set |
 | `REQALL_PROJECT_NAME` | auto | Highest-priority nonempty trimmed project name |
 | `REQALL_WORKSPACE_ROOT` | unset | Explicit workspace boundary and relative-path fallback root |
 | `REQALL_MACHINE_NAME` | OS hostname | Override the entire machine hostname segment |
-| `REQALL_CONTEXT_LIMIT` | `5` | Semantic search result count for context injection |
-| `REQALL_OPEN_LIMIT` | `25` | Open-record count for context injection |
-| `REQALL_AUTO_CONTEXT` | `inject` | `inject`, `reminder`, or `off` |
-| `REQALL_AUTO_PERSIST` | `reminder` | `reminder`, `followup`, or `off` |
+| `REQALL_CONTEXT_LIMIT` | `5` | Most relevant records added to a prompt |
+| `REQALL_OPEN_LIMIT` | `10` | Open records added when the server has no `unfinished` tool |
+| `REQALL_AUTO_CONTEXT` | `inject` | `inject`, `reminder` (only ask the agent), or `off` |
+| `REQALL_AUTO_PERSIST` | `on` | `on` asks the agent in a follow-up turn, `reminder` only notifies you, `off` does neither. `followup` still means `on` |
+| `REQALL_PERSIST_INTERVAL_MIN` | `30` | Minutes before a save is asked for again while work stays unsaved; `0` disables the throttle |
+| `REQALL_FILE_INTERVAL_MIN` | `30` | Minutes before the same file is looked up again |
+| `REQALL_INTENT_INTERVAL_MIN` | `15` | Minutes between intent reminders |
 | `REQALL_SUBSCRIPTIONS` | `1` | Automatic subscriptions; `0`, `false`, or `off` disables and releases active automatic cursors |
 | `REQALL_POLL_INTERVAL_MIN` | `0` | Minimum minutes between automatic polls; project changes bypass throttling |
-
-## Pi-Specific Extension Ideas
-
-Pi can go beyond the Claude plugin because extensions can register tools, commands, UI, status lines, autocomplete, session labels, and lifecycle handlers. Good follow-ups to discuss/implement:
-
-1. Interactive TUI review panel for open records.
-2. `#123` Reqall record autocomplete in the editor.
-3. Session labels/bookmarks for persisted Reqall record IDs.
-4. Optional true MCP client transport if Pi adds first-class MCP support or we vendor a client.
-5. Compaction hook that preserves Reqall decisions/follow-ups in Pi's session summaries.
-6. Safer auto-persist mode that uses a structured final-output tool instead of a follow-up prompt.
 
 ## Development
 
@@ -301,6 +328,8 @@ cd pi-plugin
 npm install
 npm test
 ```
+
+`extensions/lib` is shared with the other Reqall plugins; `extensions/project-policy.ts` is vendored.
 
 `npm test` typechecks the extension, executes routing and attribution tests against source and an extracted npm tarball, verifies the CLI manifest output, and runs `npm pack --dry-run`. Tests transpile TypeScript using the dev dependency (no Node TypeScript-stripping requirement or added runtime dependency). HTTP is stubbed with an asserted fixture-only URL; no production MCP calls or profile installs occur. The lifecycle suite executes handlers loaded by the real Pi TypeScript loader against source and the extracted tarball, replays the installed host input-before-queue path, expands real bundled skills, and uses Pi SessionManager custom entries. Streaming isolation, reload/resume/fork restoration, new-session reset, retained/user-changed selections, env/Git precedence, default search/context, persistence/review/triage, and one-shot skill/tool/native SLEEP overrides are exercised.
 

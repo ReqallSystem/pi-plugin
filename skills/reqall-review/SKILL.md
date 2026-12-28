@@ -1,11 +1,78 @@
 ---
 name: reqall-review
-description: Interactively review and triage open Reqall records for the current project.
+description: Walk through the project's open Reqall records with the user and apply what they decide. Use when the user asks to review, update, resolve or archive open memory.
+disable-model-invocation: true
 ---
 
-# Review Open Reqall Records
+# Review Open Records
 
-Use this for backlog grooming, issue review, or checking active specs/todos.
+Walk through open records for the current project and triage them
+interactively with the user.
+
+The Pi extension registers each Reqall operation as a `reqall_<operation>` tool,
+so `search` below is `reqall_search`. A tool the server does not support reports
+that: use the older-server fallback.
+
+## Steps
+
+1. **Identify the project** — Use the project policy below, preserving
+   an explicit operation argument or binding supplied by the host. Call
+   `reqall_upsert_project` with that exact name to get the `project_id`.
+
+2. **Fetch open records** — Call `reqall_list_records` with `project_id`
+   and `status: "open"`. If the user specified a kind filter (e.g.
+   "review my issues"), add `kind` accordingly. Otherwise fetch all kinds.
+   Follow pagination before claiming every record was reviewed.
+
+   When the server offers `reqall_unfinished`, call it with the `project_id`
+   first and take the records in its order: what blocks other work, what is
+   blocked, open issues, todos and specs, then work in progress and open
+   tests. It shows the most recently changed records of each section with a
+   `total`, so `reqall_list_records` is still what completes the list. It also
+   reports link gaps on specs; mention the counts and leave them to
+   `reqall-check`.
+
+3. **Present each record** — For each open record, show its kind, title,
+   and status. Call `reqall_get_record` for the full body if needed.
+   Ask the user:
+   - Is this still relevant?
+   - Should the status change? (resolve, archive)
+   - Does it need more detail or updates?
+   - Are there related records to link?
+
+   Before the user changes or closes a record that others may depend on, call
+   `reqall_implications` with its id (when offered) and say what it affects.
+
+4. **Apply updates** — Based on user responses:
+   - `reqall_remember` (or `reqall_upsert_record` on an older server) with
+     the record's `id` and only the changed fields; pass new relationships
+     inline via `links` on that same call
+   - `reqall_reconcile` for status changes alone and for new relationships
+     between records that are otherwise unchanged: collect them and send one
+     call with `status_updates` and `links` (at most 20 of each). On an older
+     server use `reqall_upsert_record` and `reqall_upsert_link`
+   - `reqall_delete_record` only if explicitly requested
+   - a status change is not implementation evidence: do not resolve a spec
+     or arch record because the user says the work is done — that belongs
+     to an outcome record that `implements` it
+
+5. **Verify and summarize** — Check each record, link and status result
+   (`created` / `existing` and `updated` / `unchanged` succeed; `error` is a
+   partial failure to repair with `reqall_reconcile` or `reqall_upsert_link`,
+   never by recreating the record). Report what
+   changed: records updated, resolved, archived, and links created,
+   separately from anything that failed.
+
+## When Reqall is unavailable
+
+If the tools are missing or calls fail, do not retry in a loop. Carry on with
+the user's task and say that memory was not read or written.
+
+## Write attribution
+
+The Pi extension adds this session's label (`pi:…`) to every Reqall write whose
+schema accepts one. Do not pass `session_id` yourself: a value you supply is
+replaced. The label only shows where a write came from. It grants nothing.
 
 ## Project binding (portable policy)
 
@@ -67,14 +134,3 @@ filesystem root if none is known. `REQALL_WORKSPACE_ROOT` comes from process env
 cannot escape. An invalid/non-containing explicit root must not silently use a
 marker. Cwd equal to root has no relative identity. Preserve every relative
 segment, including `src`/`work`; a rootless plain directory uses machine memory.
-
-## Steps
-
-1. Resolve project name and call `reqall_upsert_project` to get `project_id`.
-2. Fetch records with `reqall_list_records`, usually `status: "open"` and optional `kind` filter from the user's request.
-3. For each relevant record, show kind, title, and status. Call `reqall_get_record` when full detail is needed.
-4. Inspect relationships with `reqall_list_links`; use `reqall_search` for duplicates or related records.
-5. Ask the user whether each record is still relevant, should be resolved/archived, needs more detail, or should be linked.
-6. Apply updates with `reqall_upsert_record` and links with `reqall_upsert_link`.
-7. Delete only on explicit user request; otherwise prefer `status: "archived"`.
-8. Summarize records updated, resolved, archived, linked, or left open.

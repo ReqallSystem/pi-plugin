@@ -1,9 +1,6 @@
 # Remaining parity work
 
-PR #1 is squash-merged as `acf3582`. The next changes are intentionally separate
-so credential handling and persistence enforcement can receive focused review.
-
-## 1. Project subscriptions (this branch)
+## 1. Project subscriptions (done)
 
 - Schema-discovered automatic polling at the effective project boundary.
 - Independent automatic/manual subscribers; originating write IDs are separate.
@@ -13,38 +10,12 @@ so credential handling and persistence enforcement can receive focused review.
 
 See README for delivery/lifetime limits. There is no daemon or native SSE stream.
 
-## 2. Dedicated Reqall OAuth (next PR)
+## 2. Sign-in (done)
 
-Pi's provider `/login` is not an MCP OAuth login (Reqall #2363). Do not borrow
-Claude/Codex tokens or introduce a fake model provider to get credential storage.
+Pi 1.0 gained an MCP client with its own sign-in, so the dedicated OAuth flow once
+planned here is not needed: the extension registers the hosted server with it.
 
-Implementation plan:
-
-- Introduce a shared Reqall auth resolver used by tools, context, subscriptions
-  and cleanup. Explicit `REQALL_API_KEY` takes precedence; diagnostics disclose
-  the source without displaying credentials (#2366).
-- Add explicit `/reqall-login` and `/reqall-logout` commands using discovered
-  OAuth metadata and authorization-code PKCE (S256), state validation and a
-  bounded loopback callback. Review the actual Reqall authorization server's
-  discovery, registration, scopes and resource-binding contract first.
-- Store only Reqall credentials in a dedicated private, atomic credential file
-  under the Pi agent directory. Validate endpoints, bind issuer/resource, refuse
-  credential-bearing redirects, and never log authorization codes/tokens.
-- Serialize refresh, handle cancellation and expired/revoked grants, and preserve
-  a stable grant identity across access-token rotation. The subscription state
-  connection identity must not reset on every successful refresh. Login to a
-  different grant/account must never inherit another grant's pending pages.
-- Logout performs bounded owned subscription cleanup before forgetting/revoking
-  the grant. An API-key override remains an environment credential and must be
-  reported separately, not falsely described as logged out.
-
-Acceptance tests: fake authorization/token/resource servers only; PKCE/state and
-wrong callback attacks; resource/issuer mismatch; insecure redirects; concurrent
-refresh and cancellation; private atomic storage; failed refresh/logout; API-key
-precedence; subscription continuity and account switches. An interactive live
-login is a separate user-driven acceptance step, not part of automated tests.
-
-## 3. Enforced persistence (after shared auth)
+## 3. Enforced persistence
 
 Build on the existing proposal in Reqall #2337, not on a claim that Pi has Codex's
 cancellable Stop hook. `agent_end` happens after model output and cannot retract

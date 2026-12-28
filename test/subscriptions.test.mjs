@@ -355,7 +355,7 @@ test('Pi reload plus project switch replays the old page without reverting effec
   assert.equal(replay.message?.details.subscriptionBatch, token);
   assert.match(replay.message.content, /previous project #1/);
   assert.match(replay.message.content, /event #1\)/);
-  assert.match(replay.systemPrompt, /Current project name: `beta`/);
+  assert.match(replay.systemPrompt, /Current project_name: `beta`/);
   assert.equal(replay.message.details.projectName, 'beta', 'old hints cannot change the effective binding');
   assert.equal(s.calls.length, before);
   assert.equal(s.subscriptions.has(s.key(1, subscriber)), true);
@@ -367,7 +367,7 @@ test('Pi reload plus project switch replays the old page without reverting effec
   await reopen(); // Receipt recovery must also work from disk, not just memory.
   const next = await host.start();
   assert.equal(next.message, undefined);
-  assert.match(next.systemPrompt, /Current project name: `beta`/);
+  assert.match(next.systemPrompt, /Current project_name: `beta`/);
   assert.deepEqual(s.calls.slice(before).map(c => c.name), ['unsubscribe_project', 'subscribe_project', 'poll_subscriptions']);
   assert.equal(s.subscriptions.has(s.key(1, subscriber)), false);
   assert.equal(s.subscriptions.has(s.key(2, subscriber)), true);
@@ -411,6 +411,7 @@ test('Pi creates missing context project before subscribing and persists receipt
     if (name === 'subscribe_project') assert.equal(projectExists, true);
     return call(name, args, signal);
   };
+  for (const tool of ['upsert_project', 'search', 'list_records'].map(name => ({ name, inputSchema: { properties: { name: {}, query: {}, project_name: {}, project_id: {}, status: {}, limit: {} } } }))) s.schemas.set(tool.name, tool);
   process.env.REQALL_AUTO_CONTEXT = 'inject';
   const host = await load();
   await host.start();

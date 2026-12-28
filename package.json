@@ -1,6 +1,6 @@
 {
   "name": "@reqall/pi-plugin",
-  "version": "2026.10.4",
+  "version": "2026.12.28",
   "description": "Reqall plugin for Pi — persistent semantic memory for AI agents",
   "type": "module",
   "publishConfig": {
