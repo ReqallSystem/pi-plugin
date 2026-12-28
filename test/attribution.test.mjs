@@ -13,7 +13,7 @@ writeFileSync(join(compiled, 'capabilities.mjs'), ts.transpileModule(readFileSyn
 const { Capabilities, originatingSession, isOwnEvent } = await import(pathToFileURL(join(compiled, 'capabilities.mjs')));
 process.on('exit', () => rmSync(compiled, { recursive: true, force: true }));
 const writes = ['upsert_project', 'upsert_record', 'upsert_link', 'delete_record', 'delete_link', 'sleep_apply', 'merge_projects'];
-const schema = name => ({ name, inputSchema: { properties: { ...(writes.includes(name) ? { session_id: { type: 'string' } } : {}), kind: { enum: ['todo', 'work', 'info'] }, links: { type: 'array' }, project_only: { type: 'boolean' } } } });
+const schema = name => ({ name, inputSchema: { properties: { name: {}, query: {}, project_name: {}, project_id: {}, status: {}, ...(writes.includes(name) ? { session_id: { type: 'string' } } : {}), kind: { enum: ['todo', 'work', 'info'] }, links: { type: 'array' }, project_only: { type: 'boolean' } } } });
 
 async function fixture(run, { legacy = false, failDiscovery = false } = {}) {
   const env = { ...process.env }, fetch = globalThis.fetch;

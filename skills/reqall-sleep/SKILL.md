@@ -1,6 +1,7 @@
 ---
 name: reqall-sleep
-description: Compress project memory — consolidate, split, compact, skip, and crosslink Reqall records
+description: Compress Reqall project memory — consolidate, split, compact, skip, crosslink, and review work logs and dreams. Use when the user asks to sleep, compress or tidy project memory.
+disable-model-invocation: true
 ---
 
 # SLEEP — compress project memory
@@ -9,14 +10,14 @@ description: Compress project memory — consolidate, split, compact, skip, and 
 User invoked sleep → rewrite and delete are expected. Compression is the point.
 Knowledge = decisions, outcomes, constraints, IDs, contracts — not session prose.
 
-Operations depend on server support. Inspect `reqall_capabilities` and returned
-candidates; legacy operations are `consolidate`, `split`, `compact`, `skip`,
-`crosslink`. Modern servers also offer work-log `promote`/`discard` and project
-merge candidates. Never invent operation shapes or assume a legacy server
-supports modern operations. Project merges are irreversible: obtain explicit
-confirmation for the exact source/target projects before applying them.
+Ops (fixed names): `consolidate` · `split` · `compact` · `skip` · `crosslink` · `promote` · `discard` · `keep_dream`
 
-Rate-limited server-side (~once per 24h per project). **Modest progress is success** — do not boil the ocean.
+Rate-limited ~once per 24h per project. **Modest progress is success** — do not boil the ocean.
+
+The Pi extension registers each Reqall operation as a `reqall_<operation>` tool,
+so `search` below is `reqall_search`. When Pi's own sign-in is used instead of an
+API key, the same tools are named `mcp__reqall__<operation>`. A tool the server
+does not support reports that or is missing: use the older-server fallback.
 
 ## Decision table
 
@@ -29,9 +30,16 @@ Rate-limited server-side (~once per 24h per project). **Modest progress is succe
 | Active/open; single topic, already clear | leave (no op) |
 | Cross-project pair; same concept, discovery-useful | **crosslink** |
 | Cross-project pair; superficial token overlap | omit |
-| `work_review`: unique durable information after comparison | **promote** into durable records, then server deletes the log |
-| `work_review`: no unique durable information after comparison | **discard** when supported, after preserving useful relationships |
+| `work_review`: unique durable information after comparison | **promote** → supported durable kind(s); the work log is deleted |
+| `work_review`: no unique durable information after comparison | **discard** only after preserving useful relationships |
+| `dream_review`: actionable idea worth tracking | **promote** → lasting kind (strip `DREAM:`/`WILD:`; confirm before `spec`/`arch`); dream is deleted |
+| `dream_review`: promising idea not ready for action yet | **keep_dream** → sets `status: active` in place (leaves review queue) |
+| `dream_review`: stale, moot, or already covered | **discard** → deletes the dream |
 | Candidate unclear / not obvious | **omit this pass** (not a full-run refuse) |
+
+`promote` / `discard` apply to `kind: work` and `kind: dream`. `keep_dream`
+applies only to `kind: dream`. Never emit `work` or `dream` from consolidate,
+split, or promote.
 
 Prefer clear, concise records and useful links over perfect coverage. A long but appropriate record can wait for a later sleep.
 
@@ -63,6 +71,69 @@ If the required reads or operations are unavailable, omit the candidate this pas
    verify deleted sources return structured not-found. Link a new issue to its
    relevant intent with `upsert_link` if needed, then verify. Repair only confirmed
    missing edges. Never replay a destructive batch after an ambiguous response.
+
+## DREAM review policy
+
+If `dream_review` is absent from `sleep_candidates` or `keep_dream` is not
+offered by `sleep_apply`, the server predates dream review: skip this section
+and continue with the rest of SLEEP.
+
+1. Read each dream with `get_record`, inspect its `related` links with
+   `list_links`, and read the linked records before deciding.
+2. **Promote actionable ideas** into lasting kinds (`todo`, `issue`, `info`,
+   `proc`, `test`, or — only with explicit user confirmation — `spec`/`arch`).
+   Strip `DREAM:` / `WILD:` prefixes, use the target kind's standard prefix and
+   not-yet-done status (`open`, or `active` for `info`/`proc`), and drop
+   speculative scaffolding. **Never promote a dream to `spec`
+   or `arch` without explicit user confirmation** — a dream is not an
+   approved requirement or decision.
+3. **Keep promising dreams** with `keep_dream` when an idea is worth revisiting
+   but not ready for action; it marks the dream `active` in place so it leaves
+   the `dream_review` queue.
+4. **Discard stale, moot, or duplicate dreams** with `discard` when already
+   covered or invalidated by current records.
+5. Leave unclear dreams unchanged (omit this pass).
+
+## Steps
+
+1. **Identify the project** — Use the project policy below, preserving
+   an explicit operation argument or binding supplied by the host. Call
+   `reqall_upsert_project` with that exact name to get the `project_id`.
+2. **Candidates** — `reqall_sleep_candidates` with `project_id`. If rate-limited, report next eligible time and stop.
+3. **Summary** — counts: consolidate clusters, compact/skip pool, split, crosslink, work_review, dream_review (when present). Empty → "No eligible candidates this pass."
+4. **Select ops** — decision table, WORK review policy, and DREAM review policy above. Prefer obvious wins; small batch is fine. Bodies: terse, non-redundant.
+   - **consolidate** — `kind: "arch"`, `status: "resolved"`; best title; keep knowledge from all members; wording is disposable.
+   - **compact** — same id; leaner form.
+   - **split** — focused sub-records; kind/status fit each topic (usually match original).
+   - **crosslink** — only when useful for discovery.
+   - **promote** — preserve unique durable knowledge and evidence (or an actionable dream idea, stripping `DREAM:`/`WILD:`); drop the narrative. Confirm before promoting a dream to `spec` or `arch`.
+   - **keep_dream** — mark a promising dream `active` in place so it leaves future `dream_review` passes.
+   - **discard** — for `work`, only after the comparison and relationship checks above; for `dream`, when stale, moot, or already covered.
+5. **Apply** — one `reqall_sleep_apply` with the batch. No per-op confirmation, except before promoting a dream to `spec` or `arch`.
+6. **Verify** — inspect every apply result for partial failures; do not retry the whole destructive batch after an ambiguous response.
+7. **Report** — consolidated / compacted / split / crosslinked / skipped / promoted / kept_dreams / discarded / errors. If candidates were capped: note to run again later.
+
+## Rules
+
+- Knowledge ≠ wording. Prose is disposable; durable facts are not; dreams are not yet knowledge.
+- **consolidate always deletes sources** (server). **promote** and **discard** delete the source work log or dream. **keep_dream** keeps the dream as `active`. Do not keep originals on consolidate/promote/discard.
+- Do not ask whether rewrite/delete is OK — user ran sleep — except before promoting a dream to `spec` or `arch`, which requires confirmation.
+- Unclear candidate → omit; do not invent merges or splits.
+- Server authorization does not replace client judgment or record/link readback.
+
+## When Reqall is unavailable
+
+If the tools are missing or calls fail, do not retry in a loop. Carry on with
+the user's task and say that memory was not read or written.
+
+## Write attribution
+
+The extension's `reqall_*` tools add this session's label (`pi:…`) to every write
+whose schema accepts one. Do not pass `session_id` to them: a value you supply is
+replaced. Tools named `mcp__reqall__*` come straight from Pi's own connection and
+add nothing: pass the label from the injected Reqall context as `session_id` on
+every write whose schema lists that argument. The label only shows where a write
+came from. It grants nothing.
 
 ## Project binding (portable policy)
 
@@ -124,24 +195,3 @@ filesystem root if none is known. `REQALL_WORKSPACE_ROOT` comes from process env
 cannot escape. An invalid/non-containing explicit root must not silently use a
 marker. Cwd equal to root has no relative identity. Preserve every relative
 segment, including `src`/`work`; a rootless plain directory uses machine memory.
-
-## Steps
-
-1. Resolve the operation target — explicit user project ID/name first, otherwise the supplied effective binding or portable policy below. Never change the retained session selection for SLEEP.
-2. `reqall_upsert_project` (or `reqall_list_projects`) → `project_id`.
-3. `reqall_sleep_candidates` with `project_id`. Rate-limited → report next time and stop. Empty → no eligible candidates this pass.
-4. Select ops from the decision table and WORK review policy above. Prefer obvious wins; small batch is fine. Bodies: terse, non-redundant.
-   - **consolidate** — `kind: "arch"`, `status: "resolved"`; best title; knowledge from all members; wording disposable.
-   - **compact** — same id; leaner form.
-   - **split** — focused sub-records; kind/status fit each topic.
-   - **crosslink** — only when useful for discovery.
-5. `reqall_sleep_apply` once with the inspected batch. Ordinary compression needs no per-op confirmation; project merges require explicit confirmation. Session attribution is injected automatically for advertised schemas and follows server-side fan-out.
-6. Inspect all operation results and read back affected records/links as appropriate. Report consolidated / compacted / split / crosslinked / skipped / promoted / discarded / errors. Note caps and partial failures; do not report a whole batch successful from HTTP success alone.
-
-## Rules
-
-- Knowledge ≠ wording. Prose is disposable; durable facts are not.
-- **consolidate always deletes sources** (server). **promote** and **discard** delete WORK logs only; never output `work` from SLEEP.
-- Do not ask whether rewrite/delete is OK — user ran sleep.
-- Unclear candidate → omit; do not invent merges or splits.
-- Server authorization remains authoritative. `sleep_candidates` may refresh density/link-diff audits; it is not strictly read-only. Session labels are correlation metadata, not permission.

@@ -1,10 +1,10 @@
 # Claude/Codex parity review
 
-Scope: Reqall #5843 and the sibling `../claude-plugin` / `../codex-plugin`
-working copies inspected for this change. Those working copies can contain
-unreleased changes; this is not a claim about marketplace deployments.
+What this plugin does and does not do is declared per feature in the README's
+[Conformance](README.md#conformance) table. This file keeps the history and the
+reasons behind the gaps.
 
-## Delivered in this PR
+## Delivered
 
 | Area | Pi update |
 |---|---|
@@ -16,6 +16,10 @@ unreleased changes; this is not a claim about marketplace deployments.
 | Intent | New Pi-native command/skill. Reuse one agreed spec/arch, skip chores/questions; preserve the effective binding. |
 | Persistence | Guidance for outcome/intent reconciliation, exact record and paginated link readback, same-ID partial-save repair, legacy kind/link fallback, honest failure disclosure. |
 | SLEEP | Modern work-log promotion/discard guidance; inspect advertised schemas/candidates; explicit project-merge confirmation. `sleep_candidates` is not described as strictly read-only. |
+| Session tracking | Unsaved work, intents and their outcomes tracked from tool results, kept on the session branch and restored after compaction and resume. One bounded save request per run. |
+| File context | Records about a file are added to the result of its first read or edit. |
+| Sign-in | From Pi 1.0 on the hosted server is registered with Pi's own MCP client, which signs the user in. |
+| Workflows | Check and dream skills; intent tools (`recall`, `remember`, `implications`, `reconcile`, `unfinished`) with fallbacks for older servers. |
 | Portable project identity | Preserved the pre-existing local implementation and tests in a separate baseline commit; intent skill arguments follow its one-operation routing rule. |
 
 ## Remaining gaps (not implemented or claimed)
@@ -26,33 +30,19 @@ unreleased changes; this is not a claim about marketplace deployments.
    a successfully released cursor remain outside this implementation. Legacy
    servers cannot recover claim-and-advance pages lost on the wire. Manual cursors
    intentionally remain explicitly managed; automatic cleanup never deletes them.
-2. **Enforced, branch-local persistence.** Codex tracks work revisions,
-   commitments, partial saves and verified readbacks; Claude uses bounded Stop
-   retries and intent tracking. Pi currently offers prompt guidance and the
-   existing optional single follow-up, not proof of persistence or a mutation
-   gate. Reqall #2337 already proposes `reqall_commit_persist_batch`, deterministic
-   client keys, branch-local evidence and idempotent finalization. Implement that
-   explicitly rather than pretending `agent_end` is a cancellable Stop hook.
-3. **Durable intent/evidence tracking and compaction handoff.** The new intent
-   skill records memory remotely, but Pi does not maintain a commitment ledger or
-   automatically reconcile IDs after compaction. Preserve consulted-vs-agreed
-   distinctions and same-ID partial recovery when adding the ledger.
-4. **Activity/noise classification.** Guidance excludes routine successful
-   git add/commit/push bookkeeping. The existing broad `looksNonTrivial` detector
-   still nudges on any Bash activity. Replace it with structured successful tool
-   evidence and a narrow read/bookkeeping classifier; failed/executed commands
-   can still mutate, while blocked/no-op edits must not count as success.
-5. **OAuth and auth diagnostics.** Pi tools still use only process
-   `REQALL_API_KEY`. Claude/Codex host-owned MCP OAuth cannot be copied into Pi's
-   provider `/login`. Reqall #2363 documents the distinction; #2366 tracks safe
-   auth-source diagnostics. A dedicated PKCE/token-storage/refresh design is
-   separate work. Never read another harness's credentials.
-6. **Background documentation / pre-edit context.** Claude has throttled hooks
-   and a documenter subagent; Codex has root/subagent evidence boundaries. Pi has
-   advisory search-before-edit guidance and a document skill, not those hooks or
-   subagent ownership guarantees.
-7. **Broader MCP surface.** Native resource subscriptions, project sharing,
-   connector OAuth and dynamic registration of every server tool are not in
+2. **Enforced persistence.** The agent is asked, once, in a follow-up turn, and
+   can decline. `agent_end` is not a cancellable Stop hook.
+3. **Automatic lookups with Pi's sign-in.** Pi keeps its MCP tokens to itself, so
+   context, file notes and updates come from the extension only with
+   `REQALL_API_KEY`. Without it the agent is asked to make the calls. Never read
+   another harness's credentials.
+4. **Saving before compaction.** Unsaved work is carried over it, not saved first.
+5. **Decisions made only in conversation** and files changed by shell commands
+   are not recognised as such; commands are judged by name.
+6. **Delegated agents.** Pi has none of its own. Separate `pi` processes load the
+   extension themselves; the parent does not track them.
+7. **Broader MCP surface.** Native resource subscriptions, project sharing
+   and dynamic registration of every server tool are not in
    this wrapper. Discover schemas deliberately rather than blindly exposing
    every future/destructive tool.
 

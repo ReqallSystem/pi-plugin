@@ -18,7 +18,7 @@ async function fixture(run, { inMemory = false } = {}) {
     globalThis.fetch = async (url, options) => {
       assert.equal(url, 'http://fixture.invalid/mcp');
       const rpc = JSON.parse(options.body);
-      if (rpc.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [] } }));
+      if (rpc.method === 'tools/list') return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: ['upsert_project', 'search', 'list_records'].map(name => ({ name, inputSchema: { properties: { name: {}, query: {}, project_name: {}, project_id: {}, status: {}, limit: {} } } })) } }));
       calls.push(rpc.params);
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { content: [{ type: 'text', text: rpc.params.name === 'upsert_project' ? 'Project #42' : '[]' }] } }));
     };
@@ -39,6 +39,10 @@ async function fixture(run, { inMemory = false } = {}) {
       return {
         emit,
         input: (text, source = 'interactive') => emit('input', { text, source }),
+        work: async () => {
+          await emit('tool_result', { toolName: 'write', input: { path: 'a.ts' }, content: [], isError: false });
+          await emit('agent_end', { messages: [] });
+        },
         start: prompt => emit('before_agent_start', { prompt, systemPrompt: 'base' }),
         search: async (project_name) => {
           await extension.tools.get('reqall_search').definition.execute('fixture', { query: 'work', ...(project_name ? { project_name } : {}) }, undefined, undefined, ctx);
@@ -91,9 +95,9 @@ test('actual loader: same-instance tree navigation restores selection and clears
   const originalLeaf = manager.getLeafId();
   await host.input('project_name=acme/changed');
   await host.start('change');
-  const changedLeaf = manager.getLeafId();
   assert.equal(await host.search(), 'acme/changed');
-  await host.emit('agent_end', { messages: [{ toolName: 'write' }] });
+  await host.work();
+  const changedLeaf = manager.getLeafId();
   await host.input('project_name=acme/queued');
 
   const emitted = [];
@@ -125,7 +129,7 @@ test('actual loader: same-instance tree navigation restores selection and clears
   assert.match((await host.start('continue without a label')).systemPrompt, /acme\/original/);
   assert.equal(manager.getLeafId(), originalLeaf, 'abandoned pending input must not be committed');
   const count = messages.length;
-  await host.emit('agent_end', { messages: [{ toolName: 'write' }] });
+  await host.work();
   assert.equal(messages.length, count + 1, 'abandoned persistence guard must be cleared');
   assert.match(messages.at(-1), /project_name="acme\/original"/);
 
@@ -179,7 +183,7 @@ test('actual loader: streaming input cannot redirect active tools or persistence
   }
   assert.equal(await host.search('.user'), '.user');
   assert.equal(await host.search(), 'acme/original');
-  await host.emit('agent_end', { messages: [{ toolName: 'write' }] });
+  await host.work();
   assert.match(messages.at(-1), /project_name="acme\/original"/);
   await host.input(messages.at(-1), 'extension');
   assert.match((await host.start(messages.at(-1))).systemPrompt, /acme\/original/);

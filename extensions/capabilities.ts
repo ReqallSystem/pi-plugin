@@ -32,6 +32,20 @@ function waitForDiscovery<T>(value: Promise<T>, signal?: AbortSignal): Promise<T
 	});
 }
 
+/** Tools an older server may lack, with what to use instead. */
+const NEEDS_DISCOVERY: Record<string, string> = {
+	merge_projects: "",
+	recall: "reqall_search",
+	remember: "reqall_upsert_record",
+	implications: "reqall_impact",
+	reconcile: "reqall_upsert_link and reqall_upsert_record",
+	unfinished: "reqall_list_records with status=open",
+	check_project: "reqall_list_records and reqall_list_links",
+	dream_sample: "",
+};
+const ADDITIVE_FIELDS = ["links", "project_only", "ack", "ack_cursor", "include_body", "max_body_chars", "include_dreams", "allow_duplicate"];
+const ADDITIVE_KINDS = new Set(["work", "info", "proc", "dream"]);
+
 export class Capabilities {
 	private cached?: { identity: string; expires: number; value: Promise<Map<string, ToolSchema>> };
 	constructor(private request: RpcRequest) {}
@@ -76,13 +90,14 @@ export class Capabilities {
 		let tools: Map<string, ToolSchema> | undefined;
 		try { tools = await this.discover(identity, signal); }
 		catch (error) { if (signal?.aborted) throw error; /* Legacy servers may not support discovery. */ }
-		if (name === "merge_projects" && !tools?.has(name)) throw new Error("Reqall merge_projects is not advertised by this server");
+		// A tool or field that older servers lack must be positively discovered, never silently discarded or downgraded.
+		const fallback = NEEDS_DISCOVERY[name];
+		if (fallback !== undefined && !tools?.has(name)) throw new Error(`Reqall ${name} is not advertised by this server${fallback && `; use ${fallback}`}`);
 		const properties = tools?.get(name)?.inputSchema?.properties;
-		// Additive features must be positively discovered, never silently discarded or downgraded.
-		for (const field of ["links", "project_only", "ack", "ack_cursor"]) {
+		for (const field of [...ADDITIVE_FIELDS, ...(name === "search" ? ["status"] : []), ...(name === "impact" ? ["direction"] : [])]) {
 			if (args[field] !== undefined && !properties?.[field]) throw new Error(`Reqall ${name}.${field} is not advertised; use legacy tools or retry reqall_capabilities.`);
 		}
-		if ((args.kind === "work" || args.kind === "info") && !properties?.kind?.enum?.includes(args.kind)) {
+		if (typeof args.kind === "string" && ADDITIVE_KINDS.has(args.kind) && !properties?.kind?.enum?.includes(args.kind)) {
 			throw new Error(`Reqall ${name} does not advertise kind=${args.kind}; choose a supported legacy kind.`);
 		}
 		if (properties?.session_id?.type === "string") args.session_id = origin;
