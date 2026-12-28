@@ -318,7 +318,7 @@ async function executeReqallTool(toolName: string, args: Record<string, unknown>
 	const saveSession = (ctx: ExtensionContext) => {
 		// Files are looked up again after a resume; everything else must survive one.
 		const state = JSON.stringify({ ...session, files: {} });
-		if (state === savedSession || !(session.work.length || session.written.length)) return;
+		if (state === savedSession || !(session.work.length || session.written.length || Object.keys(session.others).length)) return;
 		savedSession = state;
 		pi.appendEntry("reqall-session-state", { version: 1, owner: labelOf(ctx), state: JSON.parse(state) });
 	};
@@ -346,7 +346,7 @@ async function executeReqallTool(toolName: string, args: Record<string, unknown>
 ## Reqall Memory Autopilot
 
 Reqall is durable project memory. Current project_name: \`${projectName}\`. ${hostSignIn
-	? "Its tools are named `mcp__reqall__<tool>` here; where a skill says `reqall_<tool>`, use that. If they are missing, tell the user to sign in with `/mcp`."
+	? "Its tools are named `mcp__reqall__<tool>` here; where a skill says `reqall_<tool>`, use that. Pass the session label from the injected context as `session_id` on every write whose schema lists it, and subscribe and poll yourself as reqall-context describes. If the tools are missing, tell the user to sign in with `/mcp`."
 	: "Its tools are named `reqall_<tool>`. They add this session's attribution label themselves; do not supply one."}
 
 On non-trivial work (code edits, fixes, refactors, migrations, architecture or spec decisions, investigations) do this without waiting to be asked:
@@ -870,7 +870,7 @@ function registerMcpTool(
 		handler: async (_args, ctx) => {
 			const { apiKey, settings, url } = getConfig();
 			if (!session.project) bindProject(session, effectiveProject(ctx.cwd));
-			const reachable = Boolean(apiKey) && Boolean(await lookups.listTools({ signal: AbortSignal.timeout(5_000) }));
+			const reachable = await lookups.check({ signal: AbortSignal.timeout(5_000) });
 			const report = statusText(session, { host: "Pi", label: labelOf(ctx), configured: Boolean(apiKey), reachable, settings, url });
 			if (ctx.hasUI) ctx.ui.notify(report, "info");
 			else pi.sendMessage({ customType: "reqall-status", content: report, display: true });

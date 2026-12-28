@@ -10,8 +10,9 @@ than the full `reqall-persist` skill: it saves one work item rather than an
 entire session.
 
 The Pi extension registers each Reqall operation as a `reqall_<operation>` tool,
-so `search` below is `reqall_search`. A tool the server does not support reports
-that: use the older-server fallback.
+so `search` below is `reqall_search`. When Pi's own sign-in is used instead of an
+API key, the same tools are named `mcp__reqall__<operation>`. A tool the server
+does not support reports that or is missing: use the older-server fallback.
 
 ## When to Skip
 
@@ -180,9 +181,12 @@ the user's task and say that memory was not read or written.
 
 ## Write attribution
 
-The Pi extension adds this session's label (`pi:…`) to every Reqall write whose
-schema accepts one. Do not pass `session_id` yourself: a value you supply is
-replaced. The label only shows where a write came from. It grants nothing.
+The extension's `reqall_*` tools add this session's label (`pi:…`) to every write
+whose schema accepts one. Do not pass `session_id` to them: a value you supply is
+replaced. Tools named `mcp__reqall__*` come straight from Pi's own connection and
+add nothing: pass the label from the injected Reqall context as `session_id` on
+every write whose schema lists that argument. The label only shows where a write
+came from. It grants nothing.
 
 ## Project binding (portable policy)
 

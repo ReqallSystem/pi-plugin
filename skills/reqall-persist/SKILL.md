@@ -10,8 +10,9 @@ knowledgebase. Create one record per distinct work item — sessions often
 produce multiple artifacts worth tracking.
 
 The Pi extension registers each Reqall operation as a `reqall_<operation>` tool,
-so `search` below is `reqall_search`. A tool the server does not support reports
-that: use the older-server fallback.
+so `search` below is `reqall_search`. When Pi's own sign-in is used instead of an
+API key, the same tools are named `mcp__reqall__<operation>`. A tool the server
+does not support reports that or is missing: use the older-server fallback.
 
 ## Classification Table
 
@@ -103,6 +104,11 @@ Omit `allow_duplicate` when the tool schema does not list it (older server).
    below). Repo-anchored work stays in the repo project — when in doubt,
    prefer the repo project.
 
+   A session can have items for more than one of these. Treat each destination
+   as its own project below: call `reqall_upsert_project` for it, and use that
+   name and `project_id` for the search, the write, the `reconcile` call and
+   the final check of its items. Never write an item with another's id.
+
 2. **Analyze the session** — Review the conversation to identify all
    distinct work items. Scan each category explicitly:
    - Files created or modified
@@ -128,7 +134,7 @@ Omit `allow_duplicate` when the tool schema does not list it (older server).
 
    For each non-trivial work item, call
    `reqall_remember` (or `reqall_upsert_record` on an older server) with:
-   - On a create, `project_id` from step 1. When the tool schema lists
+   - On a create, the `project_id` of the item's destination. When the tool schema lists
      `project_name`, pass the exact project name with it.
    - On an update, `id` and **no** `project_id`: a `project_id` moves the
      record into that project. `project_name` alone is safe, as it only checks
@@ -242,9 +248,12 @@ unavailable, say that persistence did not run.
 
 ## Write attribution
 
-The Pi extension adds this session's label (`pi:…`) to every Reqall write whose
-schema accepts one. Do not pass `session_id` yourself: a value you supply is
-replaced. The label only shows where a write came from. It grants nothing.
+The extension's `reqall_*` tools add this session's label (`pi:…`) to every write
+whose schema accepts one. Do not pass `session_id` to them: a value you supply is
+replaced. Tools named `mcp__reqall__*` come straight from Pi's own connection and
+add nothing: pass the label from the injected Reqall context as `session_id` on
+every write whose schema lists that argument. The label only shows where a write
+came from. It grants nothing.
 
 ## Project binding (portable policy)
 
