@@ -338,7 +338,7 @@ async function executeReqallTool(toolName: string, args: Record<string, unknown>
 	const saveSession = (ctx: ExtensionContext) => {
 		// Files are looked up again after a resume; everything else must survive one.
 		const state = JSON.stringify({ ...session, files: {} });
-		if (state === savedSession || (!savedSession && !(session.work.length || session.written.length || Object.keys(session.others).length || session.restore))) return;
+		if (state === savedSession || !(session.work.length || session.written.length || Object.keys(session.others).length)) return;
 		savedSession = state;
 		pi.appendEntry("reqall-session-state", { version: 1, owner: labelOf(ctx), state: JSON.parse(state) });
 	};
@@ -768,7 +768,20 @@ function registerMcpTool(
 		savedSession = "";
 		if (!isNew) {
 			const owner = labelOf(ctx);
+			let unrestoredCompaction = false;
 			for (const entry of ctx.sessionManager.getBranch()) {
+				if (entry.type === "compaction") {
+					unrestoredCompaction = true;
+					continue;
+				}
+				if (entry.type === "custom_message" && entry.customType === "reqall-context") {
+					unrestoredCompaction = false;
+					continue;
+				}
+				if (entry.type === "message" && (entry.message as { role?: unknown } | undefined)?.role === "user") {
+					unrestoredCompaction = false;
+					continue;
+				}
 				if (entry.type !== "custom") continue;
 				const data = entry.data as { projectName?: unknown; version?: unknown; owner?: unknown; state?: unknown } | undefined;
 				if (entry.customType === "reqall-project-selection") {
@@ -779,6 +792,7 @@ function registerMcpTool(
 					savedSession = JSON.stringify(session);
 				}
 			}
+			if (unrestoredCompaction) session.restore = true;
 		}
 		pendingProject = "";
 		activeProject = "";
@@ -871,7 +885,6 @@ function registerMcpTool(
 		if (!session.turn) return;
 		session.pending = carryOver(session, promptLabel(ctx)); // for the rest of this run
 		session.restore = true; // and the full context with the next prompt
-		saveSession(ctx);
 	});
 
 	pi.on("agent_end", async (event, ctx) => {

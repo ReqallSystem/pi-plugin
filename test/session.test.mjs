@@ -154,8 +154,12 @@ test('status bar reflects context failure, compact persists restore, and API-key
     const savePrompt = await host.end();
     assert.doesNotMatch(savePrompt, /Pass session_id=/);
 
-    // Compact between turns, then reload before the next prompt: restore=true must survive reload.
+    // Compact between turns, then reload before the next prompt: restore=true must survive reload
+    // without appending a custom entry after Pi's compaction entry.
+    const firstId = host.manager.getBranch()[0].id;
+    host.manager.appendCompaction('summary', firstId, 100);
     await host.emit('session_compact');
+    assert.equal(host.manager.getBranch().at(-1).type, 'compaction', 'compaction remains the leaf entry');
     const file = host.manager.getSessionFile();
     host = await load(SessionManager.open(file, host.manager.getSessionDir()));
     await host.emit('session_start', { reason: 'resume' });
@@ -164,15 +168,19 @@ test('status bar reflects context failure, compact persists restore, and API-key
     assert.equal((resumed.match(/Keep across compaction:/g) || []).length, 1, 'carryOver is not duplicated');
   });
 
-  // Read-only session: clearing restore after compaction must persist so later resumes do not repeat carryOver.
+  // Read-only session: after a post-compaction turn, later resumes must not repeat carryOver.
   await fixture(async ({ load }) => {
     let host = await load();
     host.manager.appendMessage({ role: 'assistant', content: [], timestamp: 0 });
     await host.emit('session_start', { reason: 'startup' });
     await host.say('Explain the exporter');
+    const firstId = host.manager.getBranch()[0].id;
+    host.manager.appendCompaction('summary', firstId, 100);
     await host.emit('session_compact');
+    assert.equal(host.manager.getBranch().at(-1).type, 'compaction');
     const afterCompact = await host.say('Explain the exporter further');
     assert.match(afterCompact, /Keep across compaction:/);
+    host.manager.appendMessage({ role: 'user', content: [{ type: 'text', text: 'Explain the exporter further' }], timestamp: 1 });
     await host.end();
     const file = host.manager.getSessionFile();
     host = await load(SessionManager.open(file, host.manager.getSessionDir()));
