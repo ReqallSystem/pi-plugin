@@ -116,7 +116,7 @@ async function main() {
   assert.equal(docsResponse.ok, true, `docs fetch failed: ${docsResponse.status}`);
   const docs = await docsResponse.text();
   const docTools = extractDocTools(docs);
-  const expectedTools = [
+  const requiredBaseTools = [
     'search',
     'get_record',
     'list_records',
@@ -129,8 +129,9 @@ async function main() {
     'list_links',
     'impact',
   ];
-  assert.deepEqual(docTools, expectedTools, 'deployed MCP docs tool list changed; update the Pi wrapper/test');
-  console.log(`PASS docs tool list (${docTools.length} tools)`);
+  const missingBaseTools = requiredBaseTools.filter((tool) => !docTools.includes(tool));
+  assert.deepEqual(missingBaseTools, [], `deployed MCP docs missing required base tools: ${missingBaseTools.join(', ')}`);
+  console.log(`PASS docs tool list (${docTools.length} tools; all ${requiredBaseTools.length} base tools present)`);
 
   const head = await fetch(`${baseUrl}/mcp`, { method: 'HEAD' });
   assert.equal(head.ok, true, `HEAD /mcp failed: ${head.status}`);

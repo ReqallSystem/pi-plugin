@@ -154,6 +154,7 @@ export class ReqallClient {
     this.timeoutMs = timeoutMs;
     this.cache = cache;
     this.tools = null;
+    this.toolsScope = '';
     this.toolsAt = 0;
     this.toolsPending = null;
     this.lastError = '';
@@ -163,27 +164,29 @@ export class ReqallClient {
     return Boolean(resolveApiKey(this.env));
   }
 
-  async rpc(method, params, { signal } = {}) {
-    const res = await this.#send(method, params, signal);
+  async rpc(method, params, { signal, url, apiKey } = {}) {
+    const res = await this.#send(method, params, signal, { url, apiKey });
     this.lastError = res.ok ? '' : res.error;
     return res;
   }
 
-  async #send(method, params, signal) {
-    const apiKey = resolveApiKey(this.env);
-    if (!apiKey) return { ok: false, error: 'auth_missing' };
+  async #send(method, params, signal, { url, apiKey } = {}) {
+    const key = apiKey ?? resolveApiKey(this.env);
+    const baseUrl = url ?? resolveApiUrl(this.env);
+    if (!key) return { ok: false, error: 'auth_missing' };
     if (typeof this.fetch !== 'function') return { ok: false, error: 'fetch_unavailable' };
     const timeout = AbortSignal.timeout(this.timeoutMs);
     const id = randomUUID();
     try {
-      const res = await this.fetch(`${resolveApiUrl(this.env)}/mcp`, {
+      const res = await this.fetch(`${baseUrl}/mcp`, {
         method: 'POST',
         redirect: 'error',
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         headers: {
           Accept: 'application/json, text/event-stream',
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
+          'MCP-Protocol-Version': '2025-06-18',
+          Authorization: `Bearer ${key}`,
         },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       });
@@ -203,37 +206,67 @@ export class ReqallClient {
     return this.configured && (await this.rpc('tools/list', {}, options)).ok;
   }
 
-  /** Paginated tools/list, cached. Map of name → input schema properties, or null when unreachable. */
+  /** Paginated tools/list, cached per endpoint/credential. Map of name → input schema properties, or null when unreachable. */
   async listTools({ signal } = {}) {
-    if (this.tools && Date.now() - this.toolsAt < TOOLS_TTL_MS) return this.tools;
-    const scope = createHash('sha256').update(resolveApiUrl(this.env)).digest('hex').slice(0, 16);
+    if (signal?.aborted) {
+      this.lastError = 'timeout';
+      return null;
+    }
+    const url = resolveApiUrl(this.env);
+    const apiKey = resolveApiKey(this.env);
+    const scope = createHash('sha256').update(JSON.stringify([url, apiKey])).digest('hex').slice(0, 16);
+    if (this.tools && this.toolsScope === scope && Date.now() - this.toolsAt < TOOLS_TTL_MS) return this.tools;
     const cached = this.cache?.read?.();
     if (cached?.scope === scope && Array.isArray(cached.tools) && Date.now() - cached.at < TOOLS_TTL_MS) {
       this.tools = new Map(cached.tools);
+      this.toolsScope = scope;
       this.toolsAt = cached.at;
       return this.tools;
     }
-    this.toolsPending ??= (async () => {
-      const tools = new Map();
-      let cursor;
-      for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
-        const res = await this.rpc('tools/list', cursor ? { cursor } : {}, { signal });
-        if (!res.ok) return null;
-        for (const tool of res.result?.tools || []) {
-          if (!tool?.name) continue;
-          // Keep only what the plugins ask about: field names and enums.
-          tools.set(tool.name, Object.fromEntries(Object.entries(tool.inputSchema?.properties || {})
-            .map(([name, schema]) => [name, Array.isArray(schema?.enum) ? { enum: schema.enum } : {}])));
+    if (this.toolsPending?.scope !== scope) {
+      const promise = (async () => {
+        const tools = new Map();
+        let cursor;
+        for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+          const res = await this.rpc('tools/list', cursor ? { cursor } : {}, { url, apiKey });
+          if (!res.ok) return null;
+          for (const tool of res.result?.tools || []) {
+            if (!tool?.name) continue;
+            // Keep only what the plugins ask about: field names and enums.
+            tools.set(tool.name, Object.fromEntries(Object.entries(tool.inputSchema?.properties || {})
+              .map(([name, schema]) => [name, Array.isArray(schema?.enum) ? { enum: schema.enum } : {}])));
+          }
+          cursor = res.result?.nextCursor;
+          if (!cursor) break;
         }
-        cursor = res.result?.nextCursor;
-        if (!cursor) break;
-      }
-      this.tools = tools;
-      this.toolsAt = Date.now();
-      this.cache?.write?.({ scope, at: this.toolsAt, tools: [...tools] });
-      return tools;
-    })().finally(() => { this.toolsPending = null; });
-    return this.toolsPending;
+        this.tools = tools;
+        this.toolsScope = scope;
+        this.toolsAt = Date.now();
+        this.cache?.write?.({ scope, at: this.toolsAt, tools: [...tools] });
+        return tools;
+      })().finally(() => {
+        if (this.toolsPending?.promise === promise) this.toolsPending = null;
+      });
+      this.toolsPending = { scope, promise };
+    }
+    const pending = this.toolsPending.promise;
+    if (!signal) return pending;
+    return new Promise((resolve) => {
+      const cleanup = () => signal.removeEventListener('abort', onAbort);
+      const onAbort = () => {
+        cleanup();
+        this.lastError = 'timeout';
+        resolve(null);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      pending.then((tools) => {
+        cleanup();
+        resolve(tools);
+      }, () => {
+        cleanup();
+        resolve(null);
+      });
+    });
   }
 
   /** What the server offers. `reachable` is false when the tool list could not be read. */

@@ -480,12 +480,12 @@ export function statusText(state, { host, label, configured, reachable, settings
  * context; later turns only what is new. Returns '' for trivial prompts.
  */
 export async function turnContext(client, state, {
-  prompt, label, host, settings, skills = (name) => `reqall-${name}`, signal,
+  prompt, label, promptLabel = label, host, settings, skills = (name) => `reqall-${name}`, signal,
 }) {
   if (settings.autoContext === 'off' || isTrivialPrompt(prompt)) return '';
   const full = state.restore || state.contextFor !== state.project;
-  const parts = [bindingNote(state.project, label, host, skills)];
-  if (state.restore) parts.push(carryOver(state, label));
+  const parts = [bindingNote(state.project, promptLabel, host, skills)];
+  if (state.restore) parts.push(carryOver(state, promptLabel));
   if (settings.autoContext === 'inject' && client.configured) {
     if (full) state.shown = [];
     if (state.projectId && settings.subscriptions !== 'off') {

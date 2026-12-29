@@ -415,3 +415,59 @@ test('an intent a delegated agent worked on stays owed, and so does work in many
   assert.match(carryOver(parent), /for other projects: acme\/widgets\./);
   assert.ok(Object.keys(parent.others).length <= 6);
 });
+
+test('ReqallClient scopes tool cache by URL/key, isolates waiter aborts, and sends MCP protocol header', async () => {
+  const env = { REQALL_API_KEY: 'rq_one', REQALL_URL: 'https://one.invalid' };
+  const headers = [];
+  let releaseFirst;
+  let calls = 0;
+  const client = new ReqallClient({
+    env,
+    fetch: async (_url, options) => {
+      calls += 1;
+      headers.push(options.headers);
+      const rpc = JSON.parse(options.body);
+      if (calls === 1) await new Promise((resolve) => { releaseFirst = resolve; });
+      const toolName = env.REQALL_API_KEY === 'rq_one' ? 'recall' : 'search';
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: toolName, inputSchema: { properties: {} } }] } }));
+    },
+  });
+  const ac = new AbortController();
+  const p1 = client.listTools({ signal: ac.signal });
+  const p2 = client.listTools();
+  ac.abort(new Error('cancel waiter 1'));
+  assert.equal(await p1, null, 'aborted waiter fails open');
+  releaseFirst();
+  const tools1 = await p2;
+  assert.equal(tools1?.has('recall'), true, 'second waiter still receives discovery');
+  assert.equal(headers[0]['MCP-Protocol-Version'], '2025-06-18');
+  assert.equal(calls, 1);
+
+  env.REQALL_API_KEY = 'rq_two';
+  const tools2 = await client.listTools();
+  assert.equal(tools2?.has('search'), true, 'credential change invalidates in-memory cache');
+  assert.equal(calls, 2);
+
+  env.REQALL_URL = 'https://two.invalid';
+  await client.listTools();
+  assert.equal(calls, 3, 'URL change invalidates in-memory cache');
+
+  // Changing URL mid-pagination must keep subsequent pages on the snapshotted endpoint/key.
+  const pageUrls = [];
+  const paginatedEnv = { REQALL_API_KEY: 'rq_p1', REQALL_URL: 'https://p1.invalid' };
+  const paginated = new ReqallClient({
+    env: paginatedEnv,
+    fetch: async (url, options) => {
+      pageUrls.push(url);
+      const rpc = JSON.parse(options.body);
+      if (!rpc.params.cursor) {
+        paginatedEnv.REQALL_URL = 'https://p2.invalid';
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'recall', inputSchema: { properties: {} } }], nextCursor: 'c2' } }));
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'remember', inputSchema: { properties: {} } }] } }));
+    },
+  });
+  const pagedTools = await paginated.listTools();
+  assert.deepEqual(pageUrls, ['https://p1.invalid/mcp', 'https://p1.invalid/mcp']);
+  assert.equal(pagedTools?.has('remember'), true);
+});

@@ -131,3 +131,86 @@ test('workflow commands name the project and an existing skill file', async () =
     assert.match(readFileSync(path, 'utf8'), new RegExp(`name: reqall-${name}`));
   }
 }));
+
+test('status bar reflects context failure, compact persists restore, and API-key mode omits contradictory session_id prompt text', async () => {
+  await fixture(async ({ load }) => {
+    const statuses = [];
+    const host = await load();
+    host.ctx.hasUI = true;
+    host.ctx.ui = { theme: { fg: (tone, text) => `${tone}:${text}` }, setStatus: (_id, text) => statuses.push(text) };
+    await host.say('Refactor the exporter');
+    assert.equal(statuses.at(-1), 'warning:reqall: context failed');
+  }, { reqall: { fail: true } });
+
+  await fixture(async ({ load, fake }) => {
+    let host = await load();
+    host.manager.appendMessage({ role: 'assistant', content: [], timestamp: 0 });
+    await host.emit('session_start', { reason: 'startup' });
+    const first = await host.say('Implement feature X');
+    assert.doesNotMatch(first, /Pass session_id=/, 'API-key mode owns attribution automatically');
+    assert.ok(fake.named('upsert_project')[0].args.session_id, 'wire call still sends session_id');
+
+    await host.did('write', { path: 'a.ts' });
+    const savePrompt = await host.end();
+    assert.doesNotMatch(savePrompt, /Pass session_id=/);
+
+    // Compact between turns, then reload before the next prompt: restore=true must survive reload.
+    await host.emit('session_compact');
+    const file = host.manager.getSessionFile();
+    host = await load(SessionManager.open(file, host.manager.getSessionDir()));
+    await host.emit('session_start', { reason: 'resume' });
+    const resumed = await host.say('Continue feature X');
+    assert.match(resumed, /### Procedures/, 'full context restored after compact + reload');
+    assert.equal((resumed.match(/Keep across compaction:/g) || []).length, 1, 'carryOver is not duplicated');
+  });
+
+  // Read-only session: clearing restore after compaction must persist so later resumes do not repeat carryOver.
+  await fixture(async ({ load }) => {
+    let host = await load();
+    host.manager.appendMessage({ role: 'assistant', content: [], timestamp: 0 });
+    await host.emit('session_start', { reason: 'startup' });
+    await host.say('Explain the exporter');
+    await host.emit('session_compact');
+    const afterCompact = await host.say('Explain the exporter further');
+    assert.match(afterCompact, /Keep across compaction:/);
+    await host.end();
+    const file = host.manager.getSessionFile();
+    host = await load(SessionManager.open(file, host.manager.getSessionDir()));
+    await host.emit('session_start', { reason: 'resume' });
+    const afterResume = await host.say('Explain the exporter more');
+    assert.doesNotMatch(afterResume, /Keep across compaction:/);
+  });
+
+  await fixture(async ({ load }) => {
+    const host = await load();
+    const ac = new AbortController();
+    ac.abort(new Error('tool cancelled'));
+    const out = await host.extension.tools.get('reqall_project_context').definition.execute('id', { query: 'test' }, ac.signal, undefined, host.ctx);
+    assert.match(out.content[0].text, /Reqall could not be reached/);
+  });
+
+  await fixture(async ({ load }) => {
+    const host = await load();
+    const payload = { ok: true, data: { results: [{ id: 1, title: 'T' }] } };
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      const rpc = JSON.parse(options.body);
+      if (rpc.method === 'tools/list') return oldFetch(url, options);
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: {
+          content: [{ type: 'text', text: `Results showing 1-1 of 1.\n${JSON.stringify(payload)}` }],
+          structuredContent: payload,
+        },
+      }));
+    };
+    try {
+      const res = await host.extension.tools.get('reqall_search').definition.execute('id', { query: 'T' }, undefined, undefined, host.ctx);
+      assert.equal((res.content[0].text.match(/"results"/g) || []).length, 1, 'structuredContent JSON is not duplicated in text');
+      assert.deepEqual(res.details.structuredContent, payload);
+    } finally {
+      globalThis.fetch = oldFetch;
+    }
+  });
+});

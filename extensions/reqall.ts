@@ -145,6 +145,7 @@ export default function reqallPiPlugin(pi: ExtensionAPI) {
 		originContext.run(originatingSession(ctx.sessionManager.getSessionId()), fn);
 	const capabilities = new Capabilities(request);
 	const capabilityIdentity = () => JSON.stringify([getConfig().url, getConfig().apiKey]);
+	let nextRpcId = 1;
 	let subscriptionRuntime: { owner: string; connection: string; manager: ProjectSubscriptions } | undefined;
 	const outputDirectories = new Set<string>();
 	let exitCleanupRegistered = false;
@@ -171,7 +172,7 @@ export default function reqallPiPlugin(pi: ExtensionAPI) {
 
 async function subscriptionUpdates(ctx: ExtensionContext, projectName: string) {
 	const config = getConfig();
-	const disabled = /^(?:0|false|off)$/i.test((process.env.REQALL_SUBSCRIPTIONS ?? "").trim());
+	const disabled = isOff(config.settings.subscriptions);
 	if (!config.apiKey || disabled) {
 		const previous = subscriptionRuntime;
 		subscriptionRuntime = undefined;
@@ -211,8 +212,7 @@ async function subscriptionUpdates(ctx: ExtensionContext, projectName: string) {
 		}));
 		subscriptionRuntime = { owner, connection, manager };
 	}
-	const minutes = Number(process.env.REQALL_POLL_INTERVAL_MIN ?? 0);
-	const interval = Number.isFinite(minutes) ? Math.min(1440, Math.max(0, minutes)) * 60_000 : 0;
+	const interval = Math.min(1440, config.settings.pollInterval) * 60_000;
 	const update = await subscriptionRuntime.manager.turn(projectName, interval, ctx.signal);
 	return update ? { ...update, owner, connection } : undefined;
 }
@@ -229,7 +229,7 @@ async function request(method: string, params: Record<string, unknown>, signal?:
 		throw new Error("REQALL_API_KEY is required. Generate one from the Reqall dashboard and export it before launching pi.");
 	}
 
-	const id = Date.now() + Math.floor(Math.random() * 1000);
+	const id = nextRpcId++;
 	const response = await fetch(`${config.url}/mcp`, {
 		method: "POST",
 		signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
@@ -297,7 +297,27 @@ function boundedText(full: string): string {
 }
 
 function toPiToolResult(toolName: string, result: McpToolResult): PiToolResult {
-	const full = [contentToText(result), result.structuredContent ? JSON.stringify(result.structuredContent) : ""].filter(Boolean).join("\n\n") || "(Reqall returned no text output.)";
+	const textContent = contentToText(result);
+	const structuredJson = result.structuredContent ? JSON.stringify(result.structuredContent) : "";
+	let includeStructured = Boolean(structuredJson);
+	if (includeStructured && textContent) {
+		const trimmed = textContent.trim();
+		if (trimmed === structuredJson || trimmed.endsWith(structuredJson)) {
+			includeStructured = false;
+		} else {
+			try {
+				if (JSON.stringify(JSON.parse(trimmed)) === structuredJson) includeStructured = false;
+			} catch {
+				const nl = trimmed.indexOf("\n");
+				if (nl !== -1) {
+					try {
+						if (JSON.stringify(JSON.parse(trimmed.slice(nl + 1).trim())) === structuredJson) includeStructured = false;
+					} catch { /* textContent is human-readable, not the same JSON */ }
+				}
+			}
+		}
+	}
+	const full = [textContent, includeStructured ? structuredJson : ""].filter(Boolean).join("\n\n") || "(Reqall returned no text output.)";
 	return {
 		content: [{ type: "text", text: boundedText(full) }],
 		details: { reqallTool: toolName, structuredContent: result.structuredContent ?? structuredPayload(result) },
@@ -318,16 +338,17 @@ async function executeReqallTool(toolName: string, args: Record<string, unknown>
 	const saveSession = (ctx: ExtensionContext) => {
 		// Files are looked up again after a resume; everything else must survive one.
 		const state = JSON.stringify({ ...session, files: {} });
-		if (state === savedSession || !(session.work.length || session.written.length || Object.keys(session.others).length)) return;
+		if (state === savedSession || (!savedSession && !(session.work.length || session.written.length || Object.keys(session.others).length || session.restore))) return;
 		savedSession = state;
 		pi.appendEntry("reqall-session-state", { version: 1, owner: labelOf(ctx), state: JSON.parse(state) });
 	};
 
-	async function gatherProjectContext(query: string, projectName: string, ctx: ExtensionContext): Promise<string> {
+	async function gatherProjectContext(query: string, projectName: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<string> {
 		const { settings, apiKey } = getConfig();
 		if (!apiKey) return `[reqall] Project: ${projectName}\n${unavailableNote("REQALL_API_KEY is not set")}`;
+		const effectiveSignal = signal && ctx.signal ? AbortSignal.any([signal, ctx.signal]) : (signal ?? ctx.signal);
 		const found = await taskContext(lookups, {
-			projectName, query, label: labelOf(ctx), contextLimit: settings.contextLimit, openLimit: settings.openLimit, full: true, signal: ctx.signal,
+			projectName, query, label: labelOf(ctx), contextLimit: settings.contextLimit, openLimit: settings.openLimit, full: true, signal: effectiveSignal,
 		});
 		return boundedText(`[reqall] Project: ${projectName}\n\n${found.text}`);
 	}
@@ -341,6 +362,7 @@ async function executeReqallTool(toolName: string, args: Record<string, unknown>
 			hostSignIn = true;
 		} catch { /* The wrapper tools below explain the missing key. */ }
 	}
+	const promptLabel = (ctx: ExtensionContext) => (hostSignIn ? labelOf(ctx) : "");
 
 	const reqallSystemPrompt = (projectName: string) => `
 ## Reqall Memory Autopilot
@@ -733,9 +755,9 @@ function registerMcpTool(
 			query: Type.String({ description: "The user's task or a concise query for relevant context." }),
 			project_name: Type.Optional(Type.String({ description: "Override detected project name." })),
 		}),
-		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			const input = params as { query: string; project_name?: string };
-			const text = await gatherProjectContext(input.query, input.project_name?.trim() || effectiveProject(ctx.cwd), ctx);
+			const text = await gatherProjectContext(input.query, input.project_name?.trim() || effectiveProject(ctx.cwd), ctx, signal);
 			return { content: [{ type: "text", text }], details: { reqallTool: "project_context" } };
 		},
 	});
@@ -805,15 +827,16 @@ function registerMcpTool(
 
 		if (ctx.hasUI && config.apiKey) ctx.ui.setStatus("reqall", ctx.ui.theme.fg("accent", "reqall: context"));
 		// Pi keeps its own acknowledged update cursor (subscriptions.ts), so the shared one stays off.
+		const wasRestoring = Boolean(session.restore);
 		const note = await turnContext(lookups, session, {
-			prompt: event.prompt, label: labelOf(ctx), host: "Pi", settings: { ...config.settings, subscriptions: "off" }, signal: ctx.signal,
+			prompt: event.prompt, label: labelOf(ctx), promptLabel: promptLabel(ctx), host: "Pi", settings: { ...config.settings, subscriptions: "off" }, signal: ctx.signal,
 		});
 		// Context establishes a missing project before its first subscription starts.
 		const updates = await subscriptionUpdates(ctx, projectName);
 		if (ctx.hasUI && config.apiKey) {
-			ctx.ui.setStatus("reqall", session.memory === "unreachable" ? ctx.ui.theme.fg("warning", "reqall: context failed") : ctx.ui.theme.fg("success", "reqall"));
+			ctx.ui.setStatus("reqall", session.memory === "could not be read" ? ctx.ui.theme.fg("warning", "reqall: context failed") : ctx.ui.theme.fg("success", "reqall"));
 		}
-		const waiting = session.pending;
+		const waiting = wasRestoring && note ? "" : session.pending;
 		session.pending = "";
 		const content = [updates?.text, note, waiting].filter(Boolean).join("\n\n");
 		if (!content) return { systemPrompt };
@@ -846,8 +869,9 @@ function registerMcpTool(
 
 	pi.on("session_compact", async (_event, ctx) => {
 		if (!session.turn) return;
-		session.pending = carryOver(session, labelOf(ctx)); // for the rest of this run
+		session.pending = carryOver(session, promptLabel(ctx)); // for the rest of this run
 		session.restore = true; // and the full context with the next prompt
+		saveSession(ctx);
 	});
 
 	pi.on("agent_end", async (event, ctx) => {
@@ -855,7 +879,7 @@ function registerMcpTool(
 		const last = event.messages.at(-1) as { stopReason?: string } | undefined;
 		const stopped = last?.stopReason === "aborted" || last?.stopReason === "error";
 		if (autoPersist !== "off" && !stopped && session.project) {
-			const request = saveRequest(session, { label: labelOf(ctx), intervalMin: settings.persistInterval });
+			const request = saveRequest(session, { label: promptLabel(ctx), intervalMin: settings.persistInterval });
 			if (request && autoPersist === "reminder") {
 				if (ctx.hasUI) ctx.ui.notify("Reqall: this session has unsaved work. Run /reqall-persist, or set REQALL_AUTO_PERSIST=on.", "warning");
 			} else if (request) {
